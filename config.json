@@ -28,7 +28,8 @@
     { "prefix": "STU51", "label": "5 年級忠班", "kind": "student" },
     { "prefix": "STU62", "label": "6 年級孝班", "kind": "student" },
     { "prefix": "STU61", "label": "6 年級忠班", "kind": "student" },
-    { "prefix": "NOUSER", "label": "未配發", "kind": "student" },
+    { "prefix": "DRAW", "label": "繪圖社", "kind": "student" },
+    { "prefix": "NOUSE", "label": "未配發", "kind": "student" },
     { "prefix": "ENG2", "label": "英文 2 車", "kind": "student" },
     { "prefix": "ENG3", "label": "英文 3 車", "kind": "student" },
     { "prefix": "TEA", "label": "老師機", "kind": "teacher" }
