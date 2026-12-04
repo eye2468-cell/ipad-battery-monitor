@@ -6,7 +6,7 @@
   const REFRESH_MS = 5 * 60 * 1000;
   // 每 30 分鐘抓一次；保留排程與發布延遲空間，超過 70 分鐘才提醒「可能延遲」
   const STALE_DATA_MIN = 70;
-  const APP_VERSION = '1.4.5'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
+  const APP_VERSION = '1.6.3'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
   const FLAG = {
     critical: { t: '電量危險', c: 'var(--crit)' },
     low: { t: '電量偏低', c: 'var(--low)' },
@@ -16,6 +16,7 @@
   };
   const PROBLEM = ['critical', 'low', 'night', 'persist'];
   let data = null;
+  let dataReadFailed = false;
   let done = load(DONE_KEY, {});
   const pref = Object.assign({ showTeacher: false, hideDone: false }, load(PREF_KEY, {}));
 
@@ -68,14 +69,18 @@
       const res = await fetch(`data.json?t=${Date.now()}`, { cache: 'no-store' });
       if (!res.ok) throw new Error(res.status);
       data = await res.json();
+      dataReadFailed = false;
       // 清掉已經不存在的打勾紀錄（平板回報新電量後，舊的勾自動失效）
       const valid = new Set(data.devices.map(doneKey));
       done = Object.fromEntries(Object.entries(done).filter(([k]) => valid.has(k)));
       save(DONE_KEY, done);
       render();
+      return true;
     } catch (e) {
+      dataReadFailed = true;
       st.className = 'status error';
-      $('#statusText').textContent = '讀取資料失敗，稍後會自動再試';
+      $('#statusText').textContent = data ? '讀取資料失敗，目前顯示上次資料，稍後會自動再試' : '讀取資料失敗，稍後會自動再試';
+      return false;
     }
   }
 
@@ -91,6 +96,7 @@
   }
 
   function renderStatus() {
+    if (dataReadFailed) return;
     const age = (Date.now() - Date.parse(data.generatedAt)) / 60000;
     $('#status').className = 'status ' + (age < STALE_DATA_MIN ? 'fresh' : 'old');
     $('#statusText').textContent = `資料更新於 ${when(data.generatedAt)}（${ago(data.generatedAt)}）${data.inventoryCommandAt ? `・${ago(data.inventoryCommandAt)}已請平板回報` : ''}${age >= STALE_DATA_MIN ? '・自動更新可能延遲' : ''}`;
@@ -122,17 +128,22 @@
 
   function renderTodo() {
     let items = todoItems();
+    const allCount = items.length;
+    const checked = items.filter(isDone).length;
+    $('#missionProgress').textContent = `待檢查 ${allCount - checked} 台・已標記檢查 ${checked} 台`;
     if (pref.hideDone) items = items.filter((d) => !isDone(d));
     $('#todoList').innerHTML = items.length ? items.map((d) => `
-      <div class="todo ${isDone(d) ? 'done' : ''}" style="--c:${todoColor(d)}">
-        ${batt(d, todoColor(d))}
+      <article class="todo ${isDone(d) ? 'done' : ''}" style="--c:${todoColor(d)}">
+        <div class="mission-energy" aria-label="電量 ${d.battery == null ? '未知' : `${d.battery}%`}">
+          <span class="mission-bolt" aria-hidden="true">✦</span><strong>${d.battery ?? '—'}<small>${d.battery == null ? '' : '%'}</small></strong><span>電量</span>
+        </div>
         <button class="open" data-id="${d.id}" type="button">
-          <div class="where">${esc(where(d))}</div>
+          <div class="mission-heading"><div class="where">${esc(where(d))}</div><span class="mission-state">${isDone(d) ? '✓ 已標記檢查' : '● 待檢查'}</span></div>
           <div class="meta">${esc(d.name)}・${ago(d.reportedAt)}回報${d.trend != null && d.trend !== 0 ? `・比上次${d.trend > 0 ? '多' : '少'} ${Math.abs(d.trend)}%` : ''}</div>
-          <div class="tags">${tags(d)}</div>
+          <div class="mission-bottom"><div class="tags">${tags(d)}</div><span class="mission-detail">查看詳情 →</span></div>
         </button>
-        <label class="done-box"><input type="checkbox" data-done="${d.id}" ${isDone(d) ? 'checked' : ''}>已檢查</label>
-      </div>`).join('') : '<div class="empty">🎉 目前沒有需要檢查的平板，充電車都很正常！</div>';
+        <label class="done-box"><input type="checkbox" data-done="${esc(d.id)}" aria-label="${esc(where(d))}已檢查" ${isDone(d) ? 'checked' : ''}><span>已檢查</span></label>
+      </article>`).join('') : `<div class="empty">${allCount ? '已檢查的平板目前已隱藏；取消「隱藏已檢查」可再次查看。' : '目前沒有符合條件的待檢查平板，未回報的平板請另行確認。'}</div>`;
   }
 
   function renderCarts() {
@@ -147,11 +158,29 @@
       const list = groups.get(k).sort((a, b) => (a.slot ?? 999) - (b.slot ?? 999) || a.name.localeCompare(b.name));
       const bad = list.filter((d) => !d.flags.includes('stale') && d.flags.some((f) => PROBLEM.includes(f))).length;
       const stale = list.filter((d) => d.flags.includes('stale')).length;
-      return `<div class="cart"><div class="cart-head"><h3>${esc(k)}</h3>
-        <span class="sum">${list.length} 台${bad ? `・<b>${bad} 台要注意</b>` : '・正常'}${stale ? `・${stale} 台沒回報` : ''}</span></div>
-        <div class="slots">${list.map((d) => `<button class="slot ${d.flags.includes('stale') ? 'stale' : ''} ${!d.flags.includes('stale') && d.flags.some((f) => PROBLEM.includes(f)) ? 'flag' : ''}"
-          style="--c:${color(d)};--p:${d.battery ?? 0};--o:${d.flags.includes('night') || d.flags.includes('persist') ? 'var(--night)' : color(d)}" data-id="${d.id}" type="button" title="${esc(d.name)}：${d.battery ?? '?'}%（${ago(d.reportedAt)}回報）">
-          <span class="n">${slotNo(d)}</span><span class="v">${d.battery ?? '?'}</span></button>`).join('')}</div></div>`;
+      const unknown = list.filter((d) => d.battery == null && !d.flags.includes('stale')).length;
+      const teachersOnly = list.every((d) => d.kind === 'teacher');
+      return `<div class="cart pixel-cart ${teachersOnly ? 'teacher-cart' : ''}"><div class="cart-head pixel-cart-head"><div><span class="pixel-caption">充電車</span><h3>${esc(k)}</h3></div>
+        <span class="sum">${list.length} 台${bad ? `・<b>${bad} 台要注意</b>` : (stale || unknown ? '' : '・正常')}${stale ? `・${stale} 台沒回報` : ''}${unknown ? `・${unknown} 台電量未知` : ''}</span></div>
+        <div class="slots">${list.map((d) => {
+          const old = d.flags.includes('stale');
+          const unknown = d.battery == null;
+          const warning = !old && d.flags.some((f) => PROBLEM.includes(f));
+          const reasons = d.flags.filter((f) => PROBLEM.includes(f)).map((f) => FLAG[f].t);
+          const status = old ? '資料過期' : unknown ? `資料不足${reasons.length ? `，${reasons.join('、')}` : ''}` : warning ? reasons.join('、') : '電量正常';
+          // 同時有多種狀態時先標出最需要留意的電量；夜間及持低原因另用角標保留。
+          const severity = old ? 'old' : unknown ? 'missing' : d.flags.includes('critical') ? 'critical' : d.flags.includes('low') ? 'low' : warning ? 'review' : 'normal';
+          const secondary = !old ? `${d.flags.includes('night') ? '夜' : ''}${d.flags.includes('persist') ? '續' : ''}` : '';
+          const stateText = {old: '過期', missing: '未知', critical: '危險', low: '偏低', review: '待查', normal: ''}[severity];
+          const label = `${where(d)}，${d.name}，電量${unknown ? '未知' : `${d.battery}%`}，${status}，${ago(d.reportedAt)}回報，點擊查看詳情`;
+          return `<button class="slot status-${severity} ${old ? 'stale' : ''} ${unknown ? 'unknown' : ''} ${warning ? 'flag' : ''} ${secondary ? 'has-secondary' : ''}"
+            style="--c:${color(d)};--p:${Math.max(0, Math.min(100, Number(d.battery) || 0))};--o:${d.flags.includes('night') || d.flags.includes('persist') ? 'var(--night)' : color(d)}" data-id="${esc(d.id)}" type="button" title="${esc(label)}" aria-label="${esc(label)}">
+            <span class="slot-top"><span class="n">${slotNo(d)}</span><span class="slot-state" aria-hidden="true">${secondary || (old || unknown ? '?' : warning ? '!' : '·')}</span></span>
+            <span class="v">${unknown ? '—' : d.battery}<small>${unknown ? '' : '%'}</small></span>
+            ${stateText ? `<span class="slot-status" aria-hidden="true">${stateText}</span>` : ''}
+            <span class="pixel-meter" aria-hidden="true"><span class="pixel-meter-fill"></span></span>
+          </button>`;
+        }).join('')}</div><div class="pixel-cart-foot" aria-hidden="true"><span>■ ■ ■</span><span>點選平板查看詳情 ▸</span></div></div>`;
     }).join('');
   }
 
@@ -170,7 +199,7 @@
   }
 
   function chart(hist) {
-    if (!hist || hist.length < 2) return '<p class="chart-cap">電量紀錄還不夠多，監控站會從今天開始累積（保留 14 天）。</p>';
+    if (!hist || hist.length < 2) return '<p class="chart-cap">電量紀錄還不夠多，監控站會持續累積（最多 14 天、80 筆）。</p>';
     const W = 560, H = 180, P = 28;
     const t0 = Date.parse(hist[0][0]), t1 = Date.parse(hist[hist.length - 1][0]);
     const x = (t) => P + ((Date.parse(t) - t0) / Math.max(1, t1 - t0)) * (W - P * 2);
@@ -185,15 +214,16 @@
       ${hist.map(([t, v]) => `<circle cx="${x(t)}" cy="${y(v)}" r="3.5" fill="#1f6f5c"><title>${when(t)}：${v}%</title></circle>`).join('')}
       <text x="${P}" y="${H - 6}" font-size="11" fill="#777">${when(hist[0][0])}</text>
       <text x="${W - P}" y="${H - 6}" font-size="11" fill="#777" text-anchor="end">${when(hist[hist.length - 1][0])}</text>
-    </svg><p class="chart-cap">每個點是平板回報給 Jamf 的電量（最近 14 天）。</p>`;
+    </svg><p class="chart-cap">每個點是平板回報給 Jamf 的電量（最多 14 天、80 筆）。</p>`;
   }
 
   function advice(d) {
     if (d.flags.includes('stale')) return `這台超過 ${staleDays()} 天沒回報，電量是舊資料。請找到平板，接上充電線開機並連上 Wi-Fi，回報後就會更新。`;
-    if (d.flags.includes('night')) return '這台半夜在充電車上卻沒充飽，最可能是：充電線沒插緊、充電線或接頭壞了、或那一格的插座沒電。可以換一條線試試看。';
-    if (d.flags.includes('persist')) return `連續兩次回報都低於 ${data.thresholds.low}% 而且沒有回升，表示它沒有在充電。請檢查充電線是否插好、線材是否損壞。`;
+    if (d.flags.includes('night')) return '這台半夜回報時電量未達門檻。若當時放在充電車上，請檢查充電線、接頭及插座，也可以換一條線試試看。';
+    if (d.flags.includes('persist')) return `連續兩次回報都低於 ${data.thresholds.low}% 而且沒有明顯回升。若已放回充電車，請檢查充電線是否插好、線材是否損壞。`;
     if (d.flags.includes('critical')) return '電量非常低，下一堂課可能撐不住。如果它現在在充電車上，請確認充電線有插好（螢幕應該會出現充電閃電符號）。';
     if (d.flags.includes('low')) return '電量偏低。如果剛下課才放回車上是正常的；若放回車上好幾個小時還是偏低，就要檢查充電線。';
+    if (d.battery == null) return '目前沒有電量資料，請確認平板是否已開機、連網並回報。';
     return '電量正常 👍';
   }
 
@@ -201,7 +231,7 @@
     const d = data.devices.find((x) => x.id === id); if (!d) return;
     $('#detailBody').innerHTML = `
       <h3>${esc(where(d))}</h3>
-      <div class="tags" style="margin-top:6px">${tags(d) || '<span class="tag" style="--t:var(--ok)">正常</span>'}</div>
+      <div class="tags" style="margin-top:6px">${tags(d) || (d.battery == null ? '<span class="tag" style="--t:var(--stale)">電量未知</span>' : '<span class="tag" style="--t:var(--ok)">正常</span>')}</div>
       <dl>
         <dt>目前電量</dt><dd>${batt(d)}</dd>
         <dt>裝置名稱</dt><dd>${esc(d.name)}</dd>
@@ -234,7 +264,7 @@
   $('#hideDone').checked = pref.hideDone;
   $('#showTeacher').addEventListener('change', (e) => { pref.showTeacher = e.target.checked; save(PREF_KEY, pref); renderTodo(); });
   $('#hideDone').addEventListener('change', (e) => { pref.hideDone = e.target.checked; save(PREF_KEY, pref); renderTodo(); });
-  $('#reload').addEventListener('click', () => { fetchData().then(() => data && toast('已重新讀取最新資料')); });
+  $('#reload').addEventListener('click', () => { fetchData().then((ok) => toast(ok ? '已重新讀取資料' : '讀取失敗，請稍後再試')); });
   $('#copyList').addEventListener('click', async () => {
     const items = todoItems().filter((d) => !isDone(d));
     const text = items.length ? [`iPad 電量待檢查（${when(data.generatedAt)}）`, ...items.map((d) => `・${where(d)}：${d.battery}%（${d.flags.filter((f) => FLAG[f]).map((f) => FLAG[f].t).join('、')}）`)].join('\n') : '目前沒有需要檢查的平板';
@@ -288,7 +318,7 @@
         if (isProblem(d)) cls += ' flag';
         return `<div class="ps-slot ${cls}"><span class="n">${slotNo(d)}</span><span class="v">${d.battery ?? '?'}%</span><span class="m">${marks(d) || '&nbsp;'}</span>${isProblem(d) ? '<span class="box">□</span>' : ''}</div>`;
       }).join('');
-      return `<section class="ps-cart"><h3>${esc(label)}<small>${list.length} 台${bad ? `・要檢查 ${bad} 台` : '・正常'}${stale ? `・沒回報 ${stale} 台` : ''}</small></h3><div class="ps-grid">${cells}</div></section>`;
+      return `<section class="ps-cart"><h3>${esc(label)}<small>${list.length} 台${bad ? `・要檢查 ${bad} 台` : (stale ? '' : '・正常')}${stale ? `・沒回報 ${stale} 台` : ''}</small></h3><div class="ps-grid">${cells}</div></section>`;
     }).join('');
     const staleCount = data.devices.filter((d) => d.kind === 'student' && d.flags.includes('stale')).length;
     $('#printSheet').innerHTML = `
